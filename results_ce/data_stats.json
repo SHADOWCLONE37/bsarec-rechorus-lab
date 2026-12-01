@@ -1,0 +1,36 @@
+{
+  "Grocery_and_Gourmet_Food": {
+    "users": 14681,
+    "items": 8713,
+    "raw": {
+      "train": 121892,
+      "dev": 14681,
+      "test": 14681
+    },
+    "eligible": {
+      "train": 107211,
+      "dev": 14681,
+      "test": 14681
+    },
+    "mean_test_window": 7.566242081602071,
+    "test_users": 14681,
+    "candidates": 100
+  },
+  "MovieLens_1M": {
+    "users": 6032,
+    "items": 3125,
+    "raw": {
+      "train": 568731,
+      "dev": 2589,
+      "test": 2877
+    },
+    "eligible": {
+      "train": 562699,
+      "dev": 2589,
+      "test": 2877
+    },
+    "mean_test_window": 15.91797010775113,
+    "test_users": 226,
+    "candidates": 100
+  }
+}
