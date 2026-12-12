@@ -1,4 +1,4 @@
-"""Train BSARec and upstream baselines with the same sampled targets and negatives."""
+"""在相同的训练样本上比较 BSARec、GRU4Rec 和 SASRec。"""
 import argparse
 import copy
 import json
@@ -22,9 +22,12 @@ def make_arrays(reader, phase, window):
     for uid, rows in df.groupby("user_id", sort=False).indices.items():
         items = np.array([item for item, _ in reader.user_his[uid]], dtype=np.int32)
         pos = df.position.to_numpy()[rows]
-        idx = (pos - lengths[rows])[:, None] + np.arange(window)
+        # pos 是待预测物品的位置，每行只取 [pos - length, pos) 这段历史。
+        start = pos - lengths[rows]
+        idx = start[:, None] + np.arange(window)
         valid = idx < pos[:, None]
-        history[rows] = np.where(valid, items[idx.clip(max=len(items)-1)], 0)
+        # 短序列右侧的下标可能越界，先保证索引合法，再把填充位置清零。
+        history[rows] = np.where(valid, items[idx.clip(max=len(items) - 1)], 0)
     target = df.item_id.to_numpy(dtype=np.int64)[:, None]
     candidates = target if phase == "train" else np.column_stack([target, df.neg_items.tolist()])
     return dict(history_items=torch.from_numpy(history), lengths=torch.from_numpy(lengths),
@@ -50,6 +53,7 @@ def evaluate(model, data, metric_fn, device):
     scores = np.concatenate(predictions)
     if not np.isfinite(scores).all():
         raise ValueError("Non-finite candidate score")
+    # 第 0 列是正例。按 ReChorus 的规则，同分的负例排在正例前面。
     ranks = (scores >= scores[:, :1]).sum(1)
     return metric_fn(scores, [5, 10], ["HR", "NDCG"]), ranks
 
@@ -69,6 +73,7 @@ def fit_one(cls, label, reader, arrays, cfg, seed, metrics_fn, out, device):
         model.train()
         n = min(len(train["lengths"]), cfg.epoch_budget)
         indices = sampler.choice(len(train["lengths"]), n, replace=False)
+        # CE 不使用这个负例，但保留相同的抽样过程，使下一轮的训练样本也一致。
         neg = sampler.integers(1, reader.n_items, size=n)
         for j, uid in enumerate(train["user_id"][indices]):
             while neg[j] in reader.train_clicked_set[uid]:
