@@ -1,4 +1,4 @@
-"""Build the ReChorus MovieLens-1M Top-K task from the official ratings ZIP."""
+"""按 ReChorus 的 Top-K 示例处理 MovieLens-1M。"""
 import argparse
 import hashlib
 from pathlib import Path
@@ -17,6 +17,7 @@ def prepare(source, dest):
         data = pd.read_csv(ratings, sep="::", engine="python", header=None,
                            names=["user_id", "item_id", "rating", "time"])
     data = data.loc[data.rating >= 4, ["user_id", "item_id", "time"]].copy()
+    # 删去冷门电影后，部分用户的正反馈数也会降到 5 以下，所以需要反复筛选。
     while True:
         keep = ((data.groupby("user_id").item_id.transform("size") >= 5) &
                 (data.groupby("item_id").user_id.transform("size") >= 5))
@@ -36,6 +37,7 @@ def prepare(source, dest):
         mapping = dict(zip(ids, range(1, len(ids) + 1)))
         for frame in (train, dev, test):
             frame[col] = frame[col].map(mapping)
+    # 评估时排除该用户在三个时段中给过高分的电影。
     seen = pd.concat([train, dev, test]).groupby("user_id").item_id.agg(set)
     universe = np.arange(1, train.item_id.max() + 1)
     dest.mkdir(parents=True, exist_ok=True)

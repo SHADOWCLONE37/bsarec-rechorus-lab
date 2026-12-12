@@ -1,4 +1,4 @@
-"""BSARec for the ReChorus sequential Top-K interface (Shin et al., AAAI 2024)."""
+"""在 ReChorus 中实现 BSARec（Shin 等，AAAI 2024）。"""
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -9,6 +9,7 @@ from models.BaseModel import SequentialModel
 class BSABlock(nn.Module):
     def __init__(self, width, heads, dropout, cutoff, alpha):
         super().__init__()
+        # rfft 只输出单边谱。按原实现，c=4 时保留第 0、1、2 个频点。
         self.bins = cutoff // 2 + 1
         self.alpha = alpha
         self.sqrt_beta = nn.Parameter(torch.randn(width))
@@ -20,7 +21,6 @@ class BSABlock(nn.Module):
         self.ffn = nn.Sequential(nn.Linear(width, 4 * width), nn.GELU(), nn.Linear(4 * width, width))
 
     def forward(self, x, valid, causal_mask):
-        # Right padding follows ReChorus. Every nonempty row starts with a valid key.
         context, _ = self.attention(x, x, x, attn_mask=causal_mask,
                                     key_padding_mask=~valid, need_weights=False)
         attentive = self.attention_norm(x + self.drop(context))
@@ -28,7 +28,8 @@ class BSABlock(nn.Module):
             spectrum = torch.fft.rfft(x, dim=1, norm="ortho")
             mask = torch.arange(spectrum.size(1), device=x.device) < self.bins
             low = torch.fft.irfft(spectrum * mask[None, :, None], n=x.size(1), dim=1, norm="ortho")
-            filtered = low + self.sqrt_beta.square() * (x - low)
+            high = x - low
+            filtered = low + self.sqrt_beta.square() * high
             spectral = self.frequency_norm(x + self.drop(filtered))
             hidden = self.alpha * spectral + (1 - self.alpha) * attentive
         else:
@@ -72,6 +73,7 @@ class BSARec(SequentialModel):
     def forward(self, feed_dict):
         history = feed_dict["history_items"]
         lengths = feed_dict["lengths"]
+        # 框架默认补到批内最长序列。做 FFT 前再补到固定长度，保持频点一致。
         history = F.pad(history, (0, self.history_max - history.shape[1]))
         valid = history != 0
         positions = (lengths[:, None] - self.steps) * valid
@@ -84,7 +86,7 @@ class BSARec(SequentialModel):
         result = {"prediction": (last[:, None] * candidates).sum(-1)}
         if self.training and self.objective == "ce":
             result["all_logits"] = last @ self.items.weight[1:].T
-            # BaseRunner shuffles candidates; explicit target must survive that shuffle.
+            # 原生 BaseRunner 会打乱候选顺序。单独取正例 ID，去掉第 0 行后下标减一。
             result["target"] = feed_dict["target_item"] - 1
         return result
 
