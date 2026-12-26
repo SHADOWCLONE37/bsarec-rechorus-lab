@@ -6,12 +6,6 @@ import numpy as np
 import pandas as pd
 
 
-def read_scores(folder, dataset, model, seed):
-    with np.load(folder / f"{dataset}-{model}-{seed}.npz") as data:
-        rank = data["rank"]
-        return data["user"], (rank <= 10) / np.log2(1 + rank)
-
-
 def paired_interval(users, differences):
     # 一名用户可能有多条电影评分。抽到该用户时，保留他的全部测试记录。
     _, index = np.unique(users, return_inverse=True)
@@ -42,46 +36,66 @@ def review_groups(folder, users, scores):
     return pd.DataFrame(rows)
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--main", type=Path, default=Path("results"))
-    p.add_argument("--ce", type=Path, default=Path("results_ce"))
-    p.add_argument("--out", type=Path, default=Path("summary"))
-    p.add_argument("--framework", type=Path, help="提供 ReChorus 路径时，另做食品评论日期分组")
-    args = p.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
-    runs = pd.concat([pd.read_csv(folder / "runs.csv") for folder in [args.main, args.ce]])
-    keys = ["HR@5", "NDCG@5", "HR@10", "NDCG@10"]
-    runs.groupby(["dataset", "model"])[keys].mean().to_csv(args.out / "means.csv")
-    intervals = []
+def summarize(folder, out, framework):
+    runs = pd.read_csv(folder / "runs.csv")
+    metrics = ["HR@5", "NDCG@5", "HR@10", "NDCG@10"]
+    out.mkdir(parents=True, exist_ok=True)
+    if runs.duplicated(["dataset", "model", "seed"]).any():
+        raise ValueError("同一实验出现重复运行记录")
+    runs.groupby(["dataset", "model"])[metrics].mean().to_csv(out / "means.csv")
+    intervals, groups, per_seed = [], [], []
+    pairs = [("BSARec", "SASRec"), ("BSARec", "BSARec-alpha0"),
+             ("BSARec-length", "BSARec"), ("BSARec-length", "BSARec-quarter"),
+             ("BSARec-CE", "SASRec-CE"),
+             ("BSARec-CE", "BSARec"), ("SASRec-CE", "SASRec")]
     for dataset, group in runs.groupby("dataset"):
         scores = {}
-        users = None
+        users = lengths = None
+        seeds = sorted(group.seed.unique())
         for model in group.model.unique():
-            folder = args.ce if model == "BSARec-CE" else args.main
             values = []
-            for seed in sorted(group.seed.unique()):
-                uid, ndcg = read_scores(folder, dataset, model, seed)
-                if users is None:
-                    users = uid
-                elif not np.array_equal(users, uid):
-                    raise ValueError("测试用户顺序不一致")
-                values.append(ndcg)
+            for seed in seeds:
+                with np.load(folder / f"{dataset}-{model}-{seed}.npz") as data:
+                    if users is None:
+                        users, lengths = data["user"], data["length"]
+                    elif not (np.array_equal(users, data["user"]) and
+                              np.array_equal(lengths, data["length"])):
+                        raise ValueError("配对记录顺序不一致")
+                    ranks = data["rank"]
+                    values.append((ranks <= 10) / np.log2(1 + ranks))
             scores[model] = np.array(values)
 
-        for ref in ["GRU4Rec", "SASRec", "BSARec-alpha0", "BSARec-CE"]:
-            # 先在每条测试记录上对两个种子的差值取平均，再按用户重采样。
-            diff = (scores["BSARec"] - scores[ref]).mean(axis=0)
-            intervals.append(dict(dataset=dataset, comparison="BSARec minus " + ref,
-                                  **paired_interval(users, diff)))
+        for left, right in pairs:
+            if left not in scores or right not in scores:
+                continue
+            diff = scores[left] - scores[right]
+            for seed, change in zip(seeds, diff.mean(axis=1)):
+                per_seed.append(dict(dataset=dataset, model=left, reference=right,
+                                     seed=seed, delta=change))
+            intervals.append(dict(dataset=dataset, model=left, reference=right,
+                                  **paired_interval(users, diff.mean(axis=0))))
 
-        if args.framework and dataset == "Grocery_and_Gourmet_Food":
-            means = {model: values.mean(axis=0) for model, values in scores.items()}
-            groups = review_groups(args.framework / "data" / dataset, users, means)
-            groups.to_csv(args.out / "review_dates.csv", index=False)
+        means = {model: values.mean(axis=0) for model, values in scores.items()}
+        # 按窗口一半、窗口上限分组。组内对事件等权，种子取平均。
+        for name, mask in [("1-7", lengths < 8), ("8-15", (lengths >= 8) & (lengths < 16)),
+                           ("16", lengths == 16)]:
+            if mask.any():
+                row = dict(dataset=dataset, length=name, events=mask.sum(),
+                           users=np.unique(users[mask]).size)
+                row.update({model: v[mask].mean() for model, v in means.items()})
+                groups.append(row)
+        if framework and dataset == "Grocery_and_Gourmet_Food":
+            dates = review_groups(framework / "data" / dataset, users, means)
+            dates.to_csv(out / "review_dates.csv", index=False)
 
-    pd.DataFrame(intervals).to_csv(args.out / "paired_ndcg10.csv", index=False)
+    pd.DataFrame(groups).to_csv(out / "lengths.csv", index=False)
+    pd.DataFrame(per_seed).to_csv(out / "seed_deltas.csv", index=False)
+    pd.DataFrame(intervals).to_csv(out / "paired_ndcg10.csv", index=False)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", type=Path, default=Path("extended"))
+    parser.add_argument("--framework", type=Path)
+    args = parser.parse_args()
+    summarize(args.input, args.input / "summary", args.framework)

@@ -1,0 +1,27 @@
+{
+  "python": "3.11.14",
+  "torch": "2.9.1+cu130",
+  "numpy": "2.3.5",
+  "pandas": "2.3.3",
+  "device": "cpu",
+  "threads": 4,
+  "epochs": 30,
+  "patience": 4,
+  "budget": 24576,
+  "gpu": null,
+  "seeds": [
+    17,
+    29,
+    43
+  ],
+  "models": [
+    "GRU4Rec",
+    "SASRec",
+    "BSARec",
+    "BSARec-alpha0",
+    "BSARec-length",
+    "SASRec-CE",
+    "BSARec-CE",
+    "BSARec-quarter"
+  ]
+}

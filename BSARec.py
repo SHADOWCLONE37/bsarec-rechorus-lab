@@ -7,11 +7,12 @@ from models.BaseModel import SequentialModel
 
 
 class BSABlock(nn.Module):
-    def __init__(self, width, heads, dropout, cutoff, alpha):
+    def __init__(self, width, heads, dropout, cutoff, alpha, length_weight=False):
         super().__init__()
         # rfft 只输出单边谱。按原实现，c=4 时保留第 0、1、2 个频点。
         self.bins = cutoff // 2 + 1
         self.alpha = alpha
+        self.length_weight = length_weight
         self.sqrt_beta = nn.Parameter(torch.randn(width))
         self.attention = nn.MultiheadAttention(width, heads, dropout=dropout, batch_first=True)
         self.frequency_norm = nn.LayerNorm(width)
@@ -31,7 +32,11 @@ class BSABlock(nn.Module):
             high = x - low
             filtered = low + self.sqrt_beta.square() * high
             spectral = self.frequency_norm(x + self.drop(filtered))
-            hidden = self.alpha * spectral + (1 - self.alpha) * attentive
+            alpha = self.alpha
+            if self.length_weight:
+                # 每条历史单独计算权重，长度达到窗口上限时与固定权重相同。
+                alpha = alpha * valid.sum(dim=1)[:, None, None] / x.size(1)
+            hidden = alpha * spectral + (1 - alpha) * attentive
         else:
             hidden = attentive
         return self.output_norm(hidden + self.drop(self.ffn(hidden))) * valid.unsqueeze(-1)
@@ -39,7 +44,7 @@ class BSABlock(nn.Module):
 
 class BSARec(SequentialModel):
     reader, runner = "SeqReader", "BaseRunner"
-    extra_log_args = ["emb_size", "num_heads", "num_layers", "cutoff", "alpha", "objective"]
+    extra_log_args = ["emb_size", "num_heads", "num_layers", "cutoff", "alpha", "objective", "length_weight"]
 
     @staticmethod
     def parse_model_args(parser):
@@ -48,6 +53,7 @@ class BSARec(SequentialModel):
         parser.add_argument("--num_layers", type=int, default=1)
         parser.add_argument("--cutoff", type=int, default=4)
         parser.add_argument("--alpha", type=float, default=0.5)
+        parser.add_argument("--length_weight", action="store_true")
         parser.add_argument("--objective", choices=["bpr", "ce"], default="bpr")
         return SequentialModel.parse_model_args(parser)
 
@@ -63,7 +69,8 @@ class BSARec(SequentialModel):
         self.positions = nn.Embedding(self.history_max + 1, width, padding_idx=0)
         self.input_norm = nn.LayerNorm(width)
         self.dropout_layer = nn.Dropout(args.dropout)
-        self.blocks = nn.ModuleList(BSABlock(width, args.num_heads, args.dropout, args.cutoff, args.alpha)
+        self.blocks = nn.ModuleList(BSABlock(width, args.num_heads, args.dropout, args.cutoff, args.alpha,
+                                           args.length_weight)
                                     for _ in range(args.num_layers))
         self.register_buffer("steps", torch.arange(self.history_max), persistent=False)
         future = torch.ones(self.history_max, self.history_max, dtype=torch.bool).triu(1)

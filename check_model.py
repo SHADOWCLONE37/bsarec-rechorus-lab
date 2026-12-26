@@ -1,0 +1,72 @@
+"""用小批量人造数据核对固定窗口、频域权重和交叉熵标签。"""
+import argparse
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import torch
+
+from run_experiments import make_arrays
+
+
+def padding_energy(length):
+    # 有效位置均为 1。只改变右侧零填充的长度，计算高频部分占总能量的比例。
+    x = (np.arange(16) < length).astype(float)
+    spectrum = np.fft.rfft(x, norm="ortho")
+    spectrum[3:] = 0
+    high = x - np.fft.irfft(spectrum, n=16, norm="ortho")
+    return (high @ high) / (x @ x)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--framework", type=Path, required=True)
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.framework.resolve() / "src"))
+    from BSARec import BSARec, BSABlock
+
+    torch.set_num_threads(1)
+    torch.manual_seed(17)
+    for length in (4, 8, 16):
+        print(f"L={length}, high-frequency energy: {padding_energy(length):.2%}")
+    assert padding_energy(16) < 1e-12
+    # 用户的第 1 条记录没有历史。预测第 4 条时只保留最近的两条记录。
+    frame = pd.DataFrame({"user_id": [1] * 4, "position": range(4), "item_id": [8, 6, 4, 2]})
+    reader = SimpleNamespace(data_df={"train": frame}, user_his={1: list(zip(frame.item_id, range(4)))})
+    data = make_arrays(reader, "train", 2)
+    np.testing.assert_array_equal(data["history_items"], [[8, 0], [8, 6], [6, 4]])
+
+    block = BSABlock(8, 2, 0., 4, .5, length_weight=True).eval()
+    x = torch.randn(3, 16, 8)
+    mask = torch.arange(16)[None, :] < torch.tensor([4, 8, 16])[:, None]
+    causal = torch.ones(16, 16, dtype=torch.bool).triu(1)
+    x = x * mask.unsqueeze(-1)
+    dynamic = block(x, mask, causal)
+    # 动态版的每条样本应等于分别以 0.125、0.25、0.5 为固定权重的计算结果。
+    block.length_weight = False
+    for i, alpha in enumerate((.125, .25, .5)):
+        block.alpha = alpha
+        torch.testing.assert_close(dynamic[i], block(x, mask, causal)[i])
+
+    cfg = SimpleNamespace(model_path="", device=torch.device("cpu"), buffer=0, num_neg=1,
+                          dropout=0., test_all=0, history_max=16, emb_size=8, num_heads=2,
+                          num_layers=1, alpha=.5, length_weight=True, cutoff=4, objective="ce")
+    model = BSARec(cfg, SimpleNamespace(n_users=3, n_items=12))
+    feed = dict(history_items=torch.tensor([[3, 1]]), lengths=torch.tensor([2]),
+                item_id=torch.tensor([[5, 7]]), target_item=torch.tensor([7]))
+    result = model(feed)
+    torch.testing.assert_close(result["prediction"], result["all_logits"][:, [4, 6]])
+    assert result["target"].item() == 6
+    model.loss(result).backward()
+    grad = model.blocks[0].sqrt_beta.grad
+    assert torch.isfinite(grad).all() and grad.abs().sum() > 0
+    model.eval()
+    feed["history_items"] = torch.tensor([[3, 1, 0, 0, 0]])
+    torch.testing.assert_close(result["prediction"], model(feed)["prediction"])
+    print("History, length weights, logits, gradients and padding: OK")
+
+
+if __name__ == "__main__":
+    main()

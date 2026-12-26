@@ -1,0 +1,18 @@
+{
+  "python": "3.11.14",
+  "torch": "2.9.1+cu130",
+  "numpy": "2.3.5",
+  "pandas": "2.3.3",
+  "device": "cpu",
+  "threads": 4,
+  "epochs": 30,
+  "patience": 0,
+  "budget": 24576,
+  "seeds": [
+    43
+  ],
+  "models": [
+    "SASRec-CE"
+  ],
+  "gpu": null
+}
