@@ -20,6 +20,27 @@ def padding_energy(length):
     return (high @ high) / (x @ x)
 
 
+def check_frequency(block_class):
+    # 16 个位置上各完成 1 次和 8 次振荡。c=4 只保留前者和常数项。
+    t = torch.arange(16, dtype=torch.float64)
+    low = 2 + torch.cos(2 * torch.pi * t / 16)
+    high = .5 * (-1.) ** t
+    x = (low + high).view(1, 16, 1).repeat(1, 1, 3)
+    block = block_class(3, 1, 0., 4, .5).double().eval()
+    beta = torch.tensor([0., 1., 2.], dtype=x.dtype)
+    # 在残差相加后、层归一化之前读数，扣除原输入得到频域分支的输出。
+    inputs = []
+    handle = block.frequency_norm.register_forward_pre_hook(
+        lambda module, args: inputs.append(args[0]))
+    with torch.no_grad():
+        block.sqrt_beta.copy_(beta.sqrt())
+        block(x, torch.ones(1, 16, dtype=torch.bool), torch.ones(16, 16, dtype=torch.bool).triu(1))
+    handle.remove()
+    expected = low[:, None] + high[:, None] * beta
+    torch.testing.assert_close((inputs[0] - x)[0], expected, atol=1e-12, rtol=0)
+    print("Frequency branch (beta = 0, 1, 2): OK")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--framework", type=Path, required=True)
@@ -29,6 +50,7 @@ def main():
 
     torch.set_num_threads(1)
     torch.manual_seed(17)
+    check_frequency(BSABlock)
     for length in (4, 8, 16):
         print(f"L={length}, high-frequency energy: {padding_energy(length):.2%}")
     assert padding_energy(16) < 1e-12

@@ -50,10 +50,10 @@ python check_results.py
 ```
 
 - [历史长度计数](extended/summary/history_counts.csv) 用来核对 Grocery 训练、验证和测试样本的平均频域权重。
-- [各组名次计数](extended/summary/rank_counts.csv) 记录每个模型、种子和长度组在第 1～10 名及前十以外的样本数。脚本据此复算 48 次实验的 HR、NDCG，并核对[分种子结果](extended/summary/length_seeds.csv)。Grocery 有效历史最短为 4，所以脚本中的 1–7 组对应表 3、表 4 的 4–7 组。
+- [各组名次计数](extended/summary/rank_counts.csv) 记录每个模型、种子和长度组在第 1～10 名及前十以外的样本数。脚本据此复算 48 次实验的 HR、NDCG，并核对[分种子结果](extended/summary/length_seeds.csv)。Grocery 有效历史最短为 4，所以脚本中的 1–7 组对应报告表 4、表 5 的 4–7 组。
 - [重采样记录](extended/summary/grocery_bootstrap.csv) 的每列保存 2,000 个用户重采样均值，分别为 BPR 和 CE 下 BSARec 相对 SASRec 的分差。脚本复算报告中的两个百分位区间。重新执行用户抽样需先按第 3 步生成本地排名。
 
-准备好框架和数据后，还可以用人造序列检查频域权重、梯度、历史截取和补零实验，再单独试跑一轮。
+准备好框架和数据后，可以按报告第 3.4 节检查频域分解。测试信号由常数、一个周期的余弦波和交替变化的高频分量叠加而成。脚本将 β 分别设为 0、1、2，逐项核对滤波结果，并检查梯度、历史截取、填充和标签。第二条命令单独试跑一轮。
 
 ```sh
 python check_model.py --framework ReChorus
