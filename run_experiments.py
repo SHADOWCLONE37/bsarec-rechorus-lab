@@ -60,13 +60,15 @@ def evaluate(model, data, metric_fn, device):
     return metric_fn(scores, [5, 10], ["HR", "NDCG"]), ranks
 
 
-def fit_one(cls, label, reader, arrays, cfg, seed, metrics_fn, out, device):
+def fit_one(cls, label, reader, arrays, cfg, seed, metrics_fn, out, device, probe=None):
     from utils.utils import init_seed
     init_seed(seed)
     cfg.alpha = {"BSARec-alpha0": 0., "BSARec-quarter": .25}.get(label, .5)
     cfg.length_weight = label == "BSARec-length"
     cfg.objective = "ce" if label.endswith("-CE") else "bpr"
     model = cls(cfg, reader).to(device)
+    if probe is not None:
+        probe.before_training(model)
     opt = torch.optim.Adam(model.customize_parameters(), lr=.001)
     sampler = np.random.default_rng(seed)
     train = arrays["train"]
@@ -103,15 +105,21 @@ def fit_one(cls, label, reader, arrays, cfg, seed, metrics_fn, out, device):
         if cfg.patience and ep - best_epoch >= cfg.patience:
             break
     model.load_state_dict(best_weights)
+    if probe is not None:
+        probe.before_test(model, arrays["test"]["lengths"])
     test, ranks = evaluate(model, arrays["test"], metrics_fn, device)
+    if probe is not None:
+        probe.after_test()
     tag = f"{cfg.dataset}-{label}-{seed}"
     np.savez_compressed(out / (tag + ".npz"), rank=ranks, user=arrays["test"]["user_id"],
                         length=arrays["test"]["lengths"].numpy())
     record = dict(dataset=cfg.dataset, model=label, seed=seed, best_epoch=best_epoch, epochs_run=ep,
                   dev_ndcg10=float(best_value), params=model.count_variables(),
                   seconds=round(time.monotonic()-started, 2), **test)
-    (out / (tag + ".json")).write_text(json.dumps(dict(summary=record, curve=curve),
-                                                   indent=2), encoding="utf-8")
+    log = dict(summary=record, curve=curve)
+    if probe is not None:
+        log["probe"] = probe.results
+    (out / (tag + ".json")).write_text(json.dumps(log, indent=2), encoding="utf-8")
     return record
 
 

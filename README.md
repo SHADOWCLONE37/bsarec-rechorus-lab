@@ -25,7 +25,7 @@ MovieLens 上的 SASRec（CE）有一次在第 6 轮触发早停。固定种子 
 
 ## 复现实验
 
-只复核报告数字可直接跳到第 2 步。
+核对主实验可直接跳到第 2 步，重建深度曲线和 β 统计见第 5 步。
 
 ### 1. 准备环境和数据
 
@@ -89,6 +89,25 @@ python plot_validation.py --sensitivity sensitivity
 
 最初的六轮实验保留在 [results](results/)、[results_ce](results_ce/) 和 [summary](summary/)，只使用了种子 17、29。对应代码见 [六轮实验版本](https://github.com/SHADOWCLONE37/bsarec-rechorus-lab/tree/02d5e3c7b446bc0bf1aa6286b369b41026071103)。
 
+### 5. 编码深度与频域系数
+
+[图 4](depth/cosine.png) 和 [表 7 的统计](depth/beta_summary.csv) 可以从随附的 30 份实验日志直接重建。只需 NumPy、pandas、matplotlib。在代码目录运行下面的命令。
+
+```sh
+python summarize_depth.py
+```
+
+- 在 MovieLens-1M 上，SASRec 与 BSARec 分别训练 1～4 层的模型。四层时再单独关闭 BSARec 的频域分支。各组都用 BPR，选轮方式、种子和训练预算与主实验相同。另在 Grocery 上复跑三个单层 BSARec，用来比较 β。共 30 次运行，其中 9 次复跑了主实验的单层配置。汇总脚本会比对这 9 份验证曲线和测试指标。
+- [独立模型的末层均值](depth/depth_means.csv) 对应图 4 左图。右图使用 [各层输出记录](depth/cosine_by_layer.csv) 中 depth 为 4 的行，layer 为 0 表示第一个编码块的输入。先在每条历史内计算有效位置对的平均余弦相似度，再对历史等权平均。跳过长度小于 2 的历史，排除填充位和对角线。
+- [逐维 β](depth/beta_by_channel.csv) 保留训练前和验证集选中的模型参数平方值。表 7 只统计 depth 为 1 的行，每个数据集有 3 个种子、每个种子 16 维。β 大于 1 表示放大该维的高频部分，和 β 相对于初始值增加是两回事。
+
+若要从头训练，先按第 1 步准备数据，然后运行以下两条命令。训练脚本会更新 `depth/layers_1` 至 `depth/layers_4` 下的日志。也可用 `--seeds 17` 单独复跑一个种子。
+
+```sh
+python probe_depth.py --framework ReChorus
+python summarize_depth.py
+```
+
 ## 使用 ReChorus 原生入口
 
 也可以把 `BSARec.py` 复制到 `ReChorus/src/models/sequential/`，按 [框架说明](https://github.com/THUwangcy/ReChorus) 安装完整依赖，在 `ReChorus/src` 下执行以下命令。
@@ -97,6 +116,6 @@ python plot_validation.py --sensitivity sensitivity
 python main.py --model_name BSARec --dataset Grocery_and_Gourmet_Food --path ../data --history_max 16 --cutoff 4 --alpha 0.5 --length_weight --objective bpr --num_workers 0 --epoch 6 --main_metric NDCG@10
 ```
 
-原生入口每轮遍历全部训练样本。复现报告表格请使用第 3 步的训练脚本。
+原生入口每轮遍历全部训练样本。复现主实验请使用第 3 步的训练脚本，深度和频域系数实验见第 5 步。
 
 模型参考 Shin 等的 [BSARec 论文](https://doi.org/10.1609/aaai.v38i8.28747) 和[作者实现](https://github.com/yehjin-shin/BSARec)。

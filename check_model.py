@@ -9,6 +9,16 @@ import pandas as pd
 import torch
 
 from run_experiments import make_arrays
+from probe_depth import pair_cosine
+
+
+def check_cosine():
+    # 三个有效向量的两两余弦分别为 0、-1、0。单条历史、对角线和右侧填充值都不参与。
+    x = torch.tensor([[[1., 0.], [0., 1.], [-1., 0.], [6., 8.]],
+                      [[0., 1.], [1., 1.], [1., 1.], [1., 1.]],
+                      [[0., 2.], [0., 1.], [0., -1.], [1., 0.]]])
+    scores = pair_cosine(x, torch.tensor([3, 1, 2]))
+    torch.testing.assert_close(scores, torch.tensor([-1 / 3, 1.], dtype=torch.double))
 
 
 def padding_energy(length):
@@ -50,6 +60,7 @@ def main():
 
     torch.set_num_threads(1)
     torch.manual_seed(17)
+    check_cosine()
     check_frequency(BSABlock)
     for length in (4, 8, 16):
         print(f"L={length}, high-frequency energy: {padding_energy(length):.2%}")
