@@ -25,6 +25,8 @@ MovieLens 上的 SASRec（CE）有一次在第 6 轮触发早停。固定种子 
 
 ## 复现实验
 
+只复核报告数字可直接跳到第 2 步。
+
 ### 1. 准备环境和数据
 
 以下命令在本仓库根目录执行。实验使用 Python 3.11，PyTorch 在 CPU 上运行，每个训练进程使用 4 个线程。Windows PowerShell 下可把 `curl` 写成 `curl.exe`。
@@ -41,11 +43,20 @@ Grocery 沿用框架给出的评论顺序和候选，包括重复的负例。电
 
 ### 2. 快速检查
 
-第一条命令用人造序列检查频域权重、梯度和历史截取，并打印补零实验的高频能量占比。第二条只读提交的日志和汇总表，若本地有 NPZ 文件，还会从排名复算四项指标。最后一条命令单独试跑一轮，不会改动正式结果。
+只想核对报告时，在代码目录下安装 NumPy 和 pandas，运行下面一条命令即可。无需下载数据、克隆 ReChorus 或重新训练。
+
+```sh
+python check_results.py
+```
+
+- [历史长度计数](extended/summary/history_counts.csv) 用来核对 Grocery 训练、验证和测试样本的平均频域权重。
+- [各组名次计数](extended/summary/rank_counts.csv) 记录每个模型、种子和长度组在第 1～10 名及前十以外的样本数。脚本据此复算 48 次实验的 HR、NDCG，并核对[分种子结果](extended/summary/length_seeds.csv)。Grocery 有效历史最短为 4，所以脚本中的 1–7 组对应表 3、表 4 的 4–7 组。
+- [重采样记录](extended/summary/grocery_bootstrap.csv) 的每列保存 2,000 个用户重采样均值，分别为 BPR 和 CE 下 BSARec 相对 SASRec 的分差。脚本复算报告中的两个百分位区间。重新执行用户抽样需先按第 3 步生成本地排名。
+
+准备好框架和数据后，还可以用人造序列检查频域权重、梯度、历史截取和补零实验，再单独试跑一轮。
 
 ```sh
 python check_model.py --framework ReChorus
-python check_results.py
 python run_experiments.py --framework ReChorus --datasets Grocery_and_Gourmet_Food --models BSARec-length --seeds 17 --epochs 1 --output trial
 ```
 

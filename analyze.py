@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 
-def paired_interval(users, differences):
+def paired_interval(users, differences, save_draws=None):
     # 一名用户可能有多条电影评分。抽到该用户时，保留他的全部测试记录。
     _, index = np.unique(users, return_inverse=True)
     counts = np.bincount(index)
@@ -17,7 +17,20 @@ def paired_interval(users, differences):
         sample = rng.integers(len(counts), size=len(counts))
         reps.append(totals[sample].sum() / counts[sample].sum())
     lo, hi = np.quantile(reps, [.025, .975])
+    if save_draws is not None:
+        save_draws.extend(reps)
     return dict(delta=totals.sum() / counts.sum(), low=lo, high=hi, users=len(counts))
+
+
+def grocery_history(folder):
+    """每个用户在验证集、测试集各有一条记录。首条训练交互没有可用历史。"""
+    train = pd.read_csv(folder / "train.csv", sep="\t", usecols=["user_id"])
+    n = train.groupby("user_id").size().to_numpy()
+    lengths = {"train": np.concatenate([np.arange(1, size) for size in n]),
+               "dev": n, "test": n + 1}
+    counts = {phase: np.bincount(x.clip(max=16), minlength=17)[1:]
+              for phase, x in lengths.items()}
+    return pd.DataFrame(counts, index=pd.Index(range(1, 17), name="length"))
 
 
 def review_groups(folder, users, scores):
@@ -44,6 +57,7 @@ def summarize(folder, out, framework):
         raise ValueError("同一实验出现重复运行记录")
     runs.groupby(["dataset", "model"])[metrics].mean().to_csv(out / "means.csv")
     intervals, groups, per_seed = [], [], []
+    histograms, by_length, draws = [], [], {}
     pairs = [("BSARec", "SASRec"), ("BSARec", "BSARec-alpha0"),
              ("BSARec-length", "BSARec"), ("BSARec-length", "BSARec-quarter"),
              ("BSARec-CE", "SASRec-CE"),
@@ -63,6 +77,16 @@ def summarize(folder, out, framework):
                         raise ValueError("配对记录顺序不一致")
                     ranks = data["rank"]
                     values.append((ranks <= 10) / np.log2(1 + ranks))
+                    # 只发布各组的名次频数。第 11 名以后对四个指标的贡献均为零。
+                    bins = np.digitize(lengths, [8, 16])
+                    for i, label in enumerate(["1-7", "8-15", "16"]):
+                        counts = np.bincount(ranks[bins == i].clip(max=11), minlength=12)
+                        row = dict(dataset=dataset, model=model, seed=seed, length=label)
+                        row.update({f"rank_{k}": counts[k] for k in range(1, 11)})
+                        histograms.append(dict(**row, outside_top10=counts[11]))
+                        if counts.sum():
+                            by_length.append(dict(dataset=dataset, model=model, seed=seed,
+                                                  length=label, ndcg=values[-1][bins == i].mean()))
             scores[model] = np.array(values)
 
         for left, right in pairs:
@@ -72,8 +96,12 @@ def summarize(folder, out, framework):
             for seed, change in zip(seeds, diff.mean(axis=1)):
                 per_seed.append(dict(dataset=dataset, model=left, reference=right,
                                      seed=seed, delta=change))
-            intervals.append(dict(dataset=dataset, model=left, reference=right,
-                                  **paired_interval(users, diff.mean(axis=0))))
+            samples = None
+            if dataset == "Grocery_and_Gourmet_Food" and (left, right) in [
+                    ("BSARec", "SASRec"), ("BSARec-CE", "SASRec-CE")]:
+                samples = draws[left] = []
+            stats = paired_interval(users, diff.mean(axis=0), samples)
+            intervals.append(dict(dataset=dataset, model=left, reference=right, **stats))
 
         means = {model: values.mean(axis=0) for model, values in scores.items()}
         # 按窗口一半、窗口上限分组。组内对事件等权，种子取平均。
@@ -87,7 +115,16 @@ def summarize(folder, out, framework):
         if framework and dataset == "Grocery_and_Gourmet_Food":
             dates = review_groups(framework / "data" / dataset, users, means)
             dates.to_csv(out / "review_dates.csv", index=False)
+            grocery_history(framework / "data" / dataset).to_csv(out / "history_counts.csv")
 
+    pd.DataFrame(histograms).to_csv(out / "rank_counts.csv", index=False)
+    if draws:
+        pd.DataFrame(draws).to_csv(out / "grocery_bootstrap.csv", index=False)
+    table = pd.DataFrame(by_length).pivot(index=["dataset", "length", "seed"],
+                                         columns="model", values="ndcg")
+    if {"BSARec", "BSARec-length"}.issubset(table.columns):
+        table["length_minus_fixed"] = table["BSARec-length"] - table["BSARec"]
+    table.to_csv(out / "length_seeds.csv")
     pd.DataFrame(groups).to_csv(out / "lengths.csv", index=False)
     pd.DataFrame(per_seed).to_csv(out / "seed_deltas.csv", index=False)
     pd.DataFrame(intervals).to_csv(out / "paired_ndcg10.csv", index=False)
